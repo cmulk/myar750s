@@ -1,4 +1,5 @@
-# This workflow runs weekly to clean up releases and tags older than 90 days
+# This workflow runs weekly to clean up releases and tags older than 90 days,
+# always keeping at least the most recent release
 name: release-cleanup
 on:
   # Allows you to run this workflow manually from the Actions tab
@@ -10,10 +11,33 @@ jobs:
   release-cleanup:
     # The type of runner that the job will run on
     runs-on: ubuntu-latest
-    permissions: write-all
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      GH_REPO: ${{ github.repository }}
+      KEEP_DAYS: 90
     steps:
-      - uses: wow-actions/delete-stale-releases@v1.3.0
-        with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          delete_tags: true
-          keep_latest_days: 90
+      - name: Delete stale releases and tags
+        shell: python
+        run: |
+          import json, os, subprocess
+          from datetime import datetime, timedelta, timezone
+
+          cutoff = datetime.now(timezone.utc) - timedelta(days=int(os.environ["KEEP_DAYS"]))
+
+          out = subprocess.run(
+              ["gh", "release", "list", "--limit", "1000", "--json", "tagName,createdAt"],
+              check=True, capture_output=True, text=True,
+          ).stdout
+          releases = sorted(json.loads(out), key=lambda r: r["createdAt"], reverse=True)
+
+          # Skip the newest release so at least one always remains
+          for r in releases[1:]:
+              created = datetime.fromisoformat(r["createdAt"].replace("Z", "+00:00"))
+              if created < cutoff:
+                  print(f"Deleting release and tag {r['tagName']} (created {r['createdAt']})")
+                  subprocess.run(
+                      ["gh", "release", "delete", r["tagName"], "--yes", "--cleanup-tag"],
+                      check=True,
+                  )
