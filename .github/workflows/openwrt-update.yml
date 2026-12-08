@@ -1,0 +1,99 @@
+# This workflow runs weekly to check for a new stable OpenWrt release
+# and opens a pull request to update OPENWRT_VERSION in build.yml and build.sh
+name: openwrt-update
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 12 * * MON"
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check for new OpenWrt release
+        id: check
+        run: |
+          set -euo pipefail
+
+          CURRENT=$(sed -nE 's/^[[:space:]]*OPENWRT_VERSION:[[:space:]]*([^[:space:]]+).*/\1/p' .github/workflows/build.yml | head -n1)
+          LATEST=$(curl -fsSL https://downloads.openwrt.org/.versions.json | jq -r '.stable_version')
+
+          echo "Current OpenWrt version: $CURRENT"
+          echo "Latest stable OpenWrt version: $LATEST"
+
+          if [ -z "$LATEST" ] || [ "$LATEST" = "null" ]; then
+            echo "Could not determine latest OpenWrt version." >&2
+            exit 1
+          fi
+
+          if [ "$CURRENT" = "$LATEST" ]; then
+            echo "Already on the latest OpenWrt version ($CURRENT)."
+            echo "update=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # Ensure ImageBuilder container tags are published before opening a PR
+          for target in ath79-nand ramips-mt7621; do
+            image="ghcr.io/openwrt/imagebuilder:${target}-${LATEST}"
+            if ! docker manifest inspect "$image" > /dev/null 2>&1; then
+              echo "Container image $image is not available yet; skipping for now."
+              echo "update=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+
+          echo "update=true" >> "$GITHUB_OUTPUT"
+          echo "current=$CURRENT" >> "$GITHUB_OUTPUT"
+          echo "latest=$LATEST" >> "$GITHUB_OUTPUT"
+
+      - name: Create pull request
+        if: steps.check.outputs.update == 'true'
+        run: |
+          set -euo pipefail
+
+          CURRENT="${{ steps.check.outputs.current }}"
+          LATEST="${{ steps.check.outputs.latest }}"
+          BRANCH="chore/openwrt-${LATEST}"
+          MAJOR_MINOR="${LATEST%.*}"
+
+          # Skip if an open PR for this version already exists
+          EXISTING_PR=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$EXISTING_PR" ]; then
+            echo "PR #$EXISTING_PR already exists for $BRANCH."
+            exit 0
+          fi
+
+          sed -i -E "s|^([[:space:]]*OPENWRT_VERSION:[[:space:]]*)[0-9]+\\.[0-9]+\\.[0-9]+.*|\\1${LATEST}|" .github/workflows/build.yml
+          sed -i -E "s|^(OPENWRT_VERSION=\"\\$\\{OPENWRT_VERSION:-)[^}]*(\\}\")|\1${LATEST}\2|" build.sh
+
+          if git diff --quiet; then
+            echo "No files changed after version replacement."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add .github/workflows/build.yml build.sh
+          git commit -m "chore: update OpenWrt version to ${LATEST}"
+          git push --force-with-lease origin "$BRANCH"
+
+          gh pr create \
+            --base main \
+            --head "$BRANCH" \
+            --title "chore: update OpenWrt version to ${LATEST}" \
+            --body "$(cat <<EOF
+          Updates \`OPENWRT_VERSION\` from \`${CURRENT}\` to \`${LATEST}\`.
+
+          - Release notes: https://openwrt.org/releases/${MAJOR_MINOR}/notes-${LATEST}
+          - Updated \`.github/workflows/build.yml\` and \`build.sh\`
+          - Verified \`ghcr.io/openwrt/imagebuilder\` tags exist for \`ath79-nand\` and \`ramips-mt7621\`
+          EOF
+          )"
