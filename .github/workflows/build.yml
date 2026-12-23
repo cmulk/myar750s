@@ -9,8 +9,6 @@ on:
     branches: [main]
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:
-env:
-  OPENWRT_VERSION: 25.12.6
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -36,7 +34,6 @@ jobs:
       - name: build image
         run: ./build.sh
         env:
-          OPENWRT_VERSION: ${{ env.OPENWRT_VERSION }}
           IMAGE: ${{ matrix.image }}
           PROFILE: ${{ matrix.profile }}
           PACKAGES: ${{ matrix.packages }}
@@ -55,9 +52,17 @@ jobs:
     runs-on: ubuntu-latest
     permissions: write-all
     steps:
-      - name: Get current date
-        id: date
-        run: echo "date=$(date +'%Y%m%d')" >> $GITHUB_OUTPUT
+      - uses: actions/checkout@v7
+      - name: Get release metadata
+        id: meta
+        run: |
+          echo "date=$(date +'%Y%m%d')" >> "$GITHUB_OUTPUT"
+          version=$(sed -nE 's/^OPENWRT_VERSION="\$\{OPENWRT_VERSION:-([^}]+)\}"/\1/p' build.sh | head -n1)
+          if [ -z "$version" ]; then
+            echo "Could not determine OPENWRT_VERSION from build.sh." >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: get artifacts
         uses: actions/download-artifact@v8
         with:
@@ -65,7 +70,7 @@ jobs:
       - name: create release
         uses: ncipollo/release-action@v1
         with:
-          name: release-${{ env.OPENWRT_VERSION }}-${{ steps.date.outputs.date }}
+          name: release-${{ steps.meta.outputs.version }}-${{ steps.meta.outputs.date }}
           artifacts: '*.bin'
-          tag: release-${{ env.OPENWRT_VERSION }}-${{ steps.date.outputs.date }}
+          tag: release-${{ steps.meta.outputs.version }}-${{ steps.meta.outputs.date }}
           commit: main
