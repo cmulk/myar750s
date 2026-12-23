@@ -3,7 +3,7 @@
 set -euo pipefail
 
 # Default values
-OPENWRT_VERSION="${OPENWRT_VERSION:-25.12.6}"
+OPENWRT_VERSION="${OPENWRT_VERSION:-25.12.7}"
 IMAGE="${IMAGE:-ath79-nand}"
 TARGET="${TARGET:-}"
 SUBTARGET="${SUBTARGET:-}"
